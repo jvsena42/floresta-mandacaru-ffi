@@ -1,0 +1,10 @@
+# The UniFFI binding generator, kept in its own crate so that generating the
+# Kotlin bindings does not compile floresta-node and Bitcoin Core for the host.
+[package]
+name = "uniffi-bindgen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+uniffi = { version = "0.31.1", features = ["cli"] }

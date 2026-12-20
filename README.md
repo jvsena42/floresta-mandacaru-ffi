@@ -2,6 +2,34 @@
 
 This repository contains the code to generate ffi binding for [Floresta](https://github.com/Davidson-Souza/floresta). The code is generated using [uniffi](https://github.com/mozilla/uniffi-rs) and are curently tested on linux and MacOS, using Python 3. Uniffi supports other languages, but the code generation for those languages are not tested yet.
 
+## Android build (Mandacaru)
+
+The Android libraries are built in a pinned Docker image, so anyone can rebuild a release and get the same bytes:
+
+```bash
+scripts/docker-build.sh   # or: just android
+```
+
+This writes `dist/`:
+
+| Path | Contents |
+| --- | --- |
+| `jniLibs/<abi>/libflorestad_ffi.so` | Stripped library for `arm64-v8a` and `x86_64` |
+| `symbols/<abi>/libflorestad_ffi.so` | Line tables and symbol table only, for `ndk-stack -sym symbols/<abi>` |
+| `kotlin/com/florestad/floresta.kt` | UniFFI Kotlin bindings |
+| `build-info.json` | FFI commit, `floresta-node` commit, rustc, NDK, cmake and Boost versions |
+| `SHA256SUMS` | Hashes of all of the above |
+
+What is pinned:
+
+- `floresta-node`: a commit `rev` in `Cargo.toml`, locked in `Cargo.lock`; builds use `--locked`.
+- Rust: `rust-toolchain.toml`.
+- Everything else: `docker/Dockerfile` (base image digest, Debian snapshot date for cmake and Boost, NDK and rustup archive hashes).
+
+Builds run at `/build` with `CARGO_HOME=/opt/cargo` and `RUSTUP_HOME=/opt/rustup`, and remap those paths, so the library holds no build-machine paths. Each library carries a GNU build-id, which ties a crash report to its symbols file.
+
+To run any command in the image: `scripts/docker-build.sh cargo tree -p floresta-node`.
+
 ## How to generate the code
 
 If you want to generate the bindings and use it, you can use the [just command runner](https://github.com/casey/just) to generate the code. The just command runner is a simple command runner that allows you to define commands in a file called `justfile`. The `justfile` in this repository contains the commands to generate the bindings for the supported languages. To generate the bindings, you need to run the following command:

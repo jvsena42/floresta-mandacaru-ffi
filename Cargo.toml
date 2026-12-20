@@ -1,3 +1,6 @@
+[workspace]
+members = ["bindgen"]
+
 [package]
 name = "floresta-ffi"
 version = "0.1.0"
@@ -5,8 +8,8 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
-uniffi = { version = "0.31.1", features = ["cli"] }
-floresta-node = { git = "https://github.com/jvsena42/Floresta-mandacaru", branch = "master", features = ["json-rpc", "compact-filters"] }
+uniffi = "0.31.1"
+floresta-node = { git = "https://github.com/jvsena42/Floresta-mandacaru", rev = "f760c9a8a5be5b149bc57899fa0864b4cc3559fa", features = ["json-rpc", "compact-filters"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 bitcoin = "0.32"
 rustreexo = "0.7"
@@ -15,10 +18,6 @@ tracing = "0.1"
 
 [build-dependencies]
 uniffi = { version = "0.31.1", features = ["build"] }
-
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/uniffi-bindgen.rs"
 
 [lib]
 crate-type = ["cdylib"]
@@ -37,5 +36,8 @@ opt-level = 'z'
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = "debuginfo"
+# Keep line tables and the symbol table; scripts/build-android.sh splits them
+# into symbols/<abi>/libflorestad_ffi.so and ships a stripped .so.
+debug = "line-tables-only"
+strip = "none"
 

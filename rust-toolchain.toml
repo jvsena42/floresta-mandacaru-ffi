@@ -1,0 +1,6 @@
+# Pinned so release builds are reproducible. The Docker image installs exactly
+# this toolchain; bump it in a dedicated PR.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+targets = ["aarch64-linux-android", "x86_64-linux-android"]
