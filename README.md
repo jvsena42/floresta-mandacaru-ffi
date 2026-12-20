@@ -30,6 +30,21 @@ Builds run at `/build` with `CARGO_HOME=/opt/cargo` and `RUSTUP_HOME=/opt/rustup
 
 To run any command in the image: `scripts/docker-build.sh cargo tree -p floresta-node`.
 
+### Android library (AAR)
+
+`android/` packages `dist/` as `io.github.jvsena42:floresta-mandacaru-ffi`: both `.so` files (left untouched, so their hashes still match `SHA256SUMS`), the compiled Kotlin bindings, and R8 rules that apps pick up automatically.
+
+```bash
+cd android
+./gradlew publishToMavenLocal -PffiVersion=0.0.0-local   # use from an app via mavenLocal()
+```
+
+The library doesn't depend on JNA: apps add it themselves as the AAR, which carries JNA's Android natives:
+
+```kotlin
+implementation("net.java.dev.jna:jna:5.19.1") { artifact { type = "aar" } }
+```
+
 ## How to generate the code
 
 If you want to generate the bindings and use it, you can use the [just command runner](https://github.com/casey/just) to generate the code. The just command runner is a simple command runner that allows you to define commands in a file called `justfile`. The `justfile` in this repository contains the commands to generate the bindings for the supported languages. To generate the bindings, you need to run the following command:
