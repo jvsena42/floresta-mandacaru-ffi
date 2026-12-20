@@ -1,0 +1,91 @@
+name: Reproduce
+
+# Rebuilds a release tag in the pinned image and checks it against what users
+# download: the attested .so assets and the libraries inside the AAR. Fails
+# unless both ABIs match byte for byte.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to rebuild (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  NAME: floresta-mandacaru-ffi
+
+# bash with -o pipefail (the default shell is bash -e only).
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  reproduce:
+    name: Rebuild and compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Validate tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Download and verify the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Outside the checkout: an untracked directory would mark the
+          # rebuild dirty.
+          published="$RUNNER_TEMP/published"; mkdir -p "$published"
+          echo "PUBLISHED=$published" >> "$GITHUB_ENV"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$published" \
+            -p "$NAME-$VERSION.aar" -p "$NAME-$VERSION-arm64-v8a.so" -p "$NAME-$VERSION-x86_64.so" -p SHA256SUMS
+          for f in "$published"/*; do
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$TAG" \
+              --deny-self-hosted-runners >/dev/null
+            echo "attested: $(basename "$f")"
+          done
+          unzip -q "$published/$NAME-$VERSION.aar" 'jni/*' -d "$published/aar"
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      - name: Build libraries in the pinned image
+        run: scripts/docker-build.sh
+
+      - name: Compare
+        run: |
+          {
+            echo "## Reproducing $TAG"
+            echo
+            echo "| File | Rebuilt SHA-256 | Release asset | Inside the AAR |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          fail=0
+          for abi in arm64-v8a x86_64; do
+            built="dist/jniLibs/$abi/libflorestad_ffi.so"
+            if cmp -s "$built" "$PUBLISHED/$NAME-$VERSION-$abi.so"; then asset=match; else asset=DIFFERENT; fail=1; fi
+            if cmp -s "$built" "$PUBLISHED/aar/jni/$abi/libflorestad_ffi.so"; then aar=match; else aar=DIFFERENT; fail=1; fi
+            echo "| \`$abi\` | \`$(sha256sum "$built" | cut -d' ' -f1)\` | $asset | $aar |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$abi: asset $asset, AAR $aar"
+          done
+          if [ "$(find "$PUBLISHED/aar/jni" -name '*.so' | wc -l)" -ne 2 ]; then
+            echo "::error::the AAR does not hold exactly two libraries"; fail=1
+          fi
+          # Everything else in SHA256SUMS (bindings, symbols, build-info) is
+          # reported, not required: the libraries are the contract.
+          echo >> "$GITHUB_STEP_SUMMARY"
+          (cd dist && sha256sum -c "$PUBLISHED/SHA256SUMS") | tee -a "$GITHUB_STEP_SUMMARY" || true
+          exit "$fail"

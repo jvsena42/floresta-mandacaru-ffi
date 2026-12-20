@@ -1,0 +1,139 @@
+name: Pages
+
+# Rebuilds the Maven repository on GitHub Pages from the Maven zip of every
+# release. Nothing is regenerated: each version keeps the exact bytes its
+# release published. Runs on the default branch after each successful
+# Release (the github-pages environment only accepts the default branch), or
+# by hand.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  NAME: floresta-mandacaru-ffi
+  GROUP_PATH: io/github/jvsena42
+
+jobs:
+  deploy:
+    name: Deploy
+    # Only after a Release run triggered by a tag push in this repository.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Assemble the repository from release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          site="$PWD/site"; root="$site/maven/$GROUP_PATH/$NAME"
+          mkdir -p "$root" zips
+
+          gh release list -R "$REPO" --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName' > tags.txt
+          while read -r tag; do
+            # Only release tags; anything else is not part of the repository.
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::notice::skipping $tag: not a vX.Y.Z tag"; continue
+            fi
+            version="${tag#v}"
+            asset="$NAME-$version-maven.zip"
+            # Any API or network failure fails the deploy (its own statement, so
+            # set -e sees it), so a published version never silently disappears.
+            assets="$(gh release view "$tag" -R "$REPO" --json assets --jq '.assets[].name')"
+            if ! grep -qxF "$asset" <<< "$assets"; then
+              echo "::notice::skipping $tag: no $asset"; continue
+            fi
+            gh release download "$tag" -R "$REPO" -p "$asset" -D zips
+            zip="zips/$asset"
+
+            # The zip must come from this repo's release workflow, run for this
+            # tag on a GitHub-hosted runner...
+            gh attestation verify "$zip" -R "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$tag" \
+              --deny-self-hosted-runners >/dev/null
+            # ...and hold only this version's directory. The listing is captured
+            # first: grep -q on a pipe can stop reading early, and under
+            # pipefail the SIGPIPE would turn a rejection into an acceptance.
+            entries="$(unzip -Z1 "$zip")"
+            prefix="^$GROUP_PATH/$NAME/${version//./\\.}/"
+            if grep -qvE "$prefix" <<< "$entries"; then
+              echo "::error::$asset has entries outside $GROUP_PATH/$NAME/$version/"; exit 1
+            fi
+            if grep -qF '..' <<< "$entries"; then
+              echo "::error::$asset has '..' in an entry"; exit 1
+            fi
+            # Regular files and directories only: no symlinks or devices.
+            if zipinfo "$zip" | grep -qE '^[^-d[:space:]][rwx-]{9}'; then
+              echo "::error::$asset has an entry that is not a file or directory"; exit 1
+            fi
+            unzip -q -n "$zip" -d "$site/maven"
+            echo "$version" >> versions.txt
+          done < tags.txt
+
+          touch versions.txt
+          sort -V -o versions.txt versions.txt
+          latest="$(tail -1 versions.txt)"
+
+          # maven-metadata.xml lets tools discover versions; Gradle does not
+          # need it for a fixed version.
+          if [ -n "$latest" ]; then
+            {
+              echo '<?xml version="1.0" encoding="UTF-8"?>'
+              echo '<metadata>'
+              echo "  <groupId>${GROUP_PATH//\//.}</groupId>"
+              echo "  <artifactId>$NAME</artifactId>"
+              echo '  <versioning>'
+              echo "    <latest>$latest</latest>"
+              echo "    <release>$latest</release>"
+              echo '    <versions>'
+              while read -r v; do echo "      <version>$v</version>"; done < versions.txt
+              echo '    </versions>'
+              echo "    <lastUpdated>$(date -u +%Y%m%d%H%M%S)</lastUpdated>"
+              echo '  </versioning>'
+              echo '</metadata>'
+            } > "$root/maven-metadata.xml"
+            for algo in sha1 sha256 sha512 md5; do
+              "${algo}sum" "$root/maven-metadata.xml" | cut -d' ' -f1 > "$root/maven-metadata.xml.$algo"
+            done
+          fi
+
+          {
+            echo '<!doctype html><meta charset="utf-8"><title>floresta-mandacaru-ffi Maven repository</title>'
+            echo "<h1>$NAME</h1>"
+            echo "<p>Gradle repository: <code>https://${REPO%%/*}.github.io/${REPO#*/}/maven/</code></p><ul>"
+            while read -r v; do
+              echo "<li>$v: <a href=\"maven/$GROUP_PATH/$NAME/$v/$NAME-$v.aar\">AAR</a>, <a href=\"maven/$GROUP_PATH/$NAME/$v/$NAME-$v.pom\">POM</a></li>"
+            done < versions.txt
+            echo '</ul>'
+          } > "$site/index.html"
+          find "$site" -type f | sort
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
