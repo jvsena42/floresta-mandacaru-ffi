@@ -45,6 +45,22 @@ The library doesn't depend on JNA: apps add it themselves as the AAR, which carr
 implementation("net.java.dev.jna:jna:5.19.1") { artifact { type = "aar" } }
 ```
 
+### Releases
+
+Push a `vX.Y.Z` tag on `master`. The Release workflow builds `dist/` and the AAR in the pinned image and publishes a GitHub Release with:
+
+- the AAR, both `.so` files and the Kotlin bindings
+- `SHA256SUMS` (the hashes of `dist/`) and `build-info.json`
+- `-symbols.zip`: line tables, as `<abi>/libflorestad_ffi.so`, for `ndk-stack -sym <abi dir>`; never shipped in the AAR
+- `-maven.zip`: the Maven layout of this version
+- build provenance attestations (`gh attestation verify <file> -R jvsena42/floresta-mandacaru-ffi`)
+
+After a successful release, the Pages workflow rebuilds the Maven repository at `https://jvsena42.github.io/floresta-mandacaru-ffi/maven/` from every release's `-maven.zip`. It only accepts a zip that carries a provenance attestation from `release.yml` and holds nothing but its own version's directory. Each version keeps the exact bytes of its release.
+
+To check a release, run the Reproduce workflow with its tag. It rebuilds the tag and fails unless both libraries match the attested `.so` assets and the copies inside the AAR byte for byte.
+
+Releases are immutable: the Release workflow refuses a tag that already has a release. If a run fails after GitHub created the draft release, delete that draft (`gh release delete <tag>`) before re-running; with immutable releases on, a published release and its tag can never be reused, so a broken release is fixed by tagging the next version.
+
 ## How to generate the code
 
 If you want to generate the bindings and use it, you can use the [just command runner](https://github.com/casey/just) to generate the code. The just command runner is a simple command runner that allows you to define commands in a file called `justfile`. The `justfile` in this repository contains the commands to generate the bindings for the supported languages. To generate the bindings, you need to run the following command:

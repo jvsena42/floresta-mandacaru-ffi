@@ -1,0 +1,152 @@
+name: Release
+
+# A vX.Y.Z tag on master builds the libraries in the pinned image and publishes
+# a GitHub Release. The Pages workflow then adds it to the Maven repository.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+  NAME: floresta-mandacaru-ffi
+
+# bash with -o pipefail (the default shell is bash -e only).
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # The repo is mounted into a container that runs crate build
+          # scripts; keep the token out of .git/config.
+          persist-credentials: false
+
+      - name: Validate tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $TAG is not of the form vX.Y.Z"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::$TAG does not point at a commit on master"; exit 1
+          fi
+          # A published version is immutable: never rebuild over it.
+          # Only "not found" means there is no release; any other error fails.
+          if out=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" 2>&1); then
+            echo "::error::Release $TAG already exists (a draft left by a failed run must be deleted by hand)"; exit 1
+          elif ! grep -q "release not found" <<< "$out"; then
+            echo "::error::Could not check for an existing release: $out"; exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      - name: Build libraries in the pinned image
+        run: scripts/docker-build.sh
+
+      - name: Check the build is clean
+        run: |
+          if ! grep -q '"ffi_dirty": false' dist/build-info.json; then
+            echo "::error::the working tree was dirty during the build"; exit 1
+          fi
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          # No cache restored from other runs may feed a release.
+          cache-disabled: true
+
+      - name: Publish the AAR to a local Maven layout
+        working-directory: android
+        run: ./gradlew publishReleasePublicationToDistRepository -PffiVersion="$VERSION" --no-daemon
+
+      - name: Check the AAR carries the built libraries
+        run: |
+          aar="android/build/maven-repo/io/github/jvsena42/$NAME/$VERSION/$NAME-$VERSION.aar"
+          unzip -q "$aar" 'jni/*' -d "$RUNNER_TEMP/aar"
+          for abi in arm64-v8a x86_64; do
+            cmp "$RUNNER_TEMP/aar/jni/$abi/libflorestad_ffi.so" "dist/jniLibs/$abi/libflorestad_ffi.so"
+          done
+          test "$(find "$RUNNER_TEMP/aar/jni" -name '*.so' | wc -l)" -eq 2
+
+      - name: Collect release assets
+        run: |
+          out="$RUNNER_TEMP/assets"; mkdir -p "$out"
+          maven="android/build/maven-repo"
+          artifact_dir="$maven/io/github/jvsena42/$NAME/$VERSION"
+
+          cp "$artifact_dir/$NAME-$VERSION.aar" "$out/"
+          cp dist/jniLibs/arm64-v8a/libflorestad_ffi.so "$out/$NAME-$VERSION-arm64-v8a.so"
+          cp dist/jniLibs/x86_64/libflorestad_ffi.so "$out/$NAME-$VERSION-x86_64.so"
+          cp dist/kotlin/com/florestad/floresta.kt "$out/$NAME-$VERSION-floresta.kt"
+          cp dist/build-info.json "$out/$NAME-$VERSION-build-info.json"
+          cp dist/SHA256SUMS "$out/SHA256SUMS"
+          (cd dist/symbols && zip -q -X -r "$out/$NAME-$VERSION-symbols.zip" .)
+          # Only this version's directory, rooted at the repository root, so
+          # Pages can unpack every release's zip into one tree.
+          (cd "$maven" && zip -q -X -r "$out/$NAME-$VERSION-maven.zip" "io/github/jvsena42/$NAME/$VERSION")
+          (cd "$out" && sha256sum -- * > "$RUNNER_TEMP/assets.sha256" && mv "$RUNNER_TEMP/assets.sha256" .)
+          cat "$out/assets.sha256"
+          echo "ASSETS=$out" >> "$GITHUB_ENV"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.ASSETS }}/*.so
+            ${{ env.ASSETS }}/*.aar
+            ${{ env.ASSETS }}/*-maven.zip
+            ${{ env.ASSETS }}/*-symbols.zip
+            ${{ env.ASSETS }}/SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha() { sha256sum "$1" | cut -d' ' -f1; }
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          Android build of floresta-mandacaru-ffi at \`$(git rev-parse HEAD)\`, built in the pinned image (\`docker/Dockerfile\`).
+
+          | File | SHA-256 |
+          | --- | --- |
+          | \`jniLibs/arm64-v8a/libflorestad_ffi.so\` | \`$(sha dist/jniLibs/arm64-v8a/libflorestad_ffi.so)\` |
+          | \`jniLibs/x86_64/libflorestad_ffi.so\` | \`$(sha dist/jniLibs/x86_64/libflorestad_ffi.so)\` |
+          | \`$NAME-$VERSION.aar\` | \`$(sha "$ASSETS/$NAME-$VERSION.aar")\` |
+
+          Gradle: \`io.github.jvsena42:$NAME:$VERSION\` from \`https://jvsena42.github.io/$NAME/maven/\`.
+
+          Check it: run the Reproduce workflow with this tag, or \`scripts/docker-build.sh\` at this tag and compare \`dist/SHA256SUMS\`. Provenance: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`.
+
+          \`\`\`json
+          $(cat dist/build-info.json)
+          \`\`\`
+          NOTES
+          gh release create "$TAG" "$ASSETS"/* \
+            -R "$GITHUB_REPOSITORY" \
+            --title "$NAME $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --verify-tag
