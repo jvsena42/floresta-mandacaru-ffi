@@ -1,6 +1,6 @@
 name: Release
 
-# A vX.Y.Z tag on master builds the libraries in the pinned image and publishes
+# A vX.Y.Z (or vX.Y.Z-rc.N) tag on master builds the libraries in the pinned image and publishes
 # a GitHub Release. The Pages workflow then adds it to the Maven repository.
 
 on:
@@ -43,8 +43,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag $TAG is not of the form vX.Y.Z"; exit 1
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::Tag $TAG is not of the form vX.Y.Z or vX.Y.Z-rc.N"; exit 1
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
             echo "::error::$TAG does not point at a commit on master"; exit 1
@@ -145,8 +145,16 @@ jobs:
           $(cat dist/build-info.json)
           \`\`\`
           NOTES
+          # A release candidate is a pre-release, never the latest release. A
+          # final release keeps gh's default: GitHub marks the highest version
+          # latest, so a later backport (v0.1.1 after v0.2.0) doesn't take it.
+          kind=()
+          if [[ "$TAG" == *-rc.* ]]; then
+            kind=(--prerelease --latest=false)
+          fi
           gh release create "$TAG" "$ASSETS"/* \
             -R "$GITHUB_REPOSITORY" \
+            ${kind[@]+"${kind[@]}"} \
             --title "$NAME $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --verify-tag
