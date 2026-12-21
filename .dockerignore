@@ -1,0 +1,3 @@
+# The image only needs the toolchain file; sources are mounted at run time.
+*
+!rust-toolchain.toml
