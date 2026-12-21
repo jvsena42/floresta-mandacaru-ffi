@@ -47,7 +47,7 @@ implementation("net.java.dev.jna:jna:5.19.1") { artifact { type = "aar" } }
 
 ### Releases
 
-Push a `vX.Y.Z` tag on `master`. The Release workflow builds `dist/` and the AAR in the pinned image and publishes a GitHub Release with:
+Push a `vX.Y.Z` tag on `master`, or `vX.Y.Z-rc.N` for a release candidate (published as a GitHub pre-release; in the Maven repository it is listed but never the `<release>` version). The Release workflow builds `dist/` and the AAR in the pinned image and publishes a GitHub Release with:
 
 - the AAR, both `.so` files and the Kotlin bindings
 - `SHA256SUMS` (the hashes of `dist/`) and `build-info.json`
