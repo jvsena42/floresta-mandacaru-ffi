@@ -108,72 +108,58 @@ To cut a release:
 
 Releases are immutable: the Release workflow refuses a tag that already has a release. If a run fails after GitHub created the draft release, delete that draft (`gh release delete <tag>`) before re-running; with immutable releases on, a published release and its tag can never be reused, so a broken release is fixed by tagging the next version.
 
-## How to generate the code
+## How to generate the bindings
 
-If you want to generate the bindings and use it, you can use the [just command runner](https://github.com/casey/just) to generate the code. The just command runner is a simple command runner that allows you to define commands in a file called `justfile`. The `justfile` in this repository contains the commands to generate the bindings for the supported languages. To generate the bindings, you need to run the following command:
+The API is defined in [`src/floresta.udl`](src/floresta.udl), which also documents every type and field. Bindings are generated with [uniffi](https://github.com/mozilla/uniffi-rs) in library mode (from the metadata in the compiled library), using the [just](https://github.com/casey/just) recipes in the `justfile`:
 
-```bash
-just gen-<your-language>
-```
+| Command | Output |
+| --- | --- |
+| `just gen-python` | `generated/python/floresta.py`; the library is `target/release/libflorestad_ffi.so` |
+| `just gen-tar` | the two above in `<arch>-<os>.tar` |
+| `just gen-kotlin` | `generated/kotlin/com/florestad/floresta.kt` (for a desktop JVM; for Android use `just android`, see above) |
 
-Where `<your-language>` is the language you want to generate the bindings for. For example, to generate the bindings for python, you need to run the following command:
-
-```bash
-just gen-python
-```
-
-this will do two things: build the shared library and generate some glue code to use the shared library in python. The generated code will be in the `generated/<language>` folder, while the shared library will be in the `target/release` folder.
+These build for the host with your local Rust toolchain (`rust-toolchain.toml` selects the version). The generator is the `uniffi-bindgen` workspace member, so the library itself doesn't depend on uniffi's CLI: `cargo run -p uniffi-bindgen -- generate --help` lists its options.
 
 ## Python example
 
-To use it in Python, you need the generated bindings and the shared-object in the same folder. Then you can start `florestad` with
+Put `floresta.py` and `libflorestad_ffi.so` in the same folder, then:
 
 ```python
-from floresta import Florestad
-
-daemon = Florestad()
-daemon.start()
-
-# do something
-
-#at the end you need to stop the daemon
-
-daemon.stop()
-```
-
-after you start it, you'll have a json-rpc server and an Electrum server running on the default ports, you may use them to communicate with the daemon, see your balance, send transactions, etc.
-
-## Customizing the daemon
-
-There's a `Config` object that may be passed to the `Florestad` constructor, it has the following fields:
-
-- `cfilters`(bool) - Required: whether we should use BIP158 filters or not;
-- `cfilter_types`(list(FilterType)) - Required: the types of filters we should use;
-- `log_to_stdout`(bool) - Required: whether we should log to stdout or not;
-- `network`(Network) - Optional: the network we should use, default is `Network::Bitcoin`;
-- `data_dir`(str) - Optional: the directory where the daemon should store its data, default is `~/.floresta`;
-- `wallet_xpub`(list(str)) - Optional: the xpubs of the wallets we should keep track of;
-- `wallet_descriptor`(list(str)) - Optional: a list of output descriptors the wallets we should keep track of;
-- `rescan`(int) - Optional: download and check if the blocks after this height have something to our wallet;
-- `log_to_file`(bool);
-- `assume_valid`(str) - Optional: we assume that all blocks before this have valid signatures;
-- `config_file`(str) - Optional: path to a config file, default is inside the `datadir``;
-- `proxy`(str) - Optional: a socks5 proxy to use for network connections;
-- `connect`(str) - Optional: a node that we should connect exclusively to;
-- `json_rpc_address`(str) - Optional: the address to bind the json-rpc server;
-- `electrum_address`(str) - Optional: the address to bind the electrum server;
-
-to set them, just create a `Config` object and pass it to the `Florestad` constructor, like this:
-
-```python
-from floresta import Florestad, Config, Network, FilterType
+from floresta import AssumeValidArg, Config, Florestad, Network
 
 config = Config(
-        cfilters=True,
-        cfilter_types=[FilterType::All],
-        log_to_stdout=True,
-        network=Network::Bitcoin,
-    )
-daemon = Florestad(config)
+    datadir="/path/to/floresta-data",
+    network=Network.SIGNET,
+    assume_valid=AssumeValidArg.HARDCODED(),
+    json_rpc_address="127.0.0.1:38332",
+    log_to_stdout=True,
+)
+daemon = Florestad.from_config(config)
 daemon.start()
+
+# ... use the JSON-RPC (and Electrum, if configured) server
+
+daemon.stop()  # always stop before exiting, so data is flushed to disk
 ```
+
+`Florestad()` with no arguments also works, but it uses mainnet and the Android per-package data directory, so outside Android use `Florestad.from_config`.
+
+## Configuring the daemon
+
+`Config` has three required fields:
+
+- `datadir`: where chain and wallet data are stored; must be writable.
+- `network`: `Network.BITCOIN`, `SIGNET`, `TESTNET`, and so on.
+- `assume_valid`: `AssumeValidArg.DISABLED()` (validate every script), `HARDCODED()` (Floresta's built-in block), or `USER_INPUT(block_hash)`.
+
+Every other field is optional with a default. The ones you are most likely to set:
+
+- `wallet_xpub`, `wallet_descriptor`: extended public keys or output descriptors to watch.
+- `cfilters`, `filters_start_height`: keep compact block filter headers for wallet rescans, and the height rescans start from.
+- `json_rpc_address`, `electrum_address`: where to serve JSON-RPC and Electrum (plus `enable_electrum_tls` and the TLS paths).
+- `proxy`, `onion_proxy`: SOCKS5 proxy for all peers, or only for Tor onion peers.
+- `connect`, `disable_dns_seeds`: connect only to the given nodes, or skip DNS seeds.
+- `assume_utreexo`, `assumeutreexo_value`: start from a Utreexo accumulator instead of syncing from genesis.
+- `log_to_stdout`, `log_to_file`, `debug`, `user_agent`.
+
+See `dictionary Config` in [`src/floresta.udl`](src/floresta.udl) for the full list and defaults. `Florestad.dump_utreexo_state()` exports the node's accumulator as JSON, and `validate_utreexo_snapshot_json` checks such a snapshot before importing it.
