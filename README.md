@@ -1,6 +1,6 @@
 ## Floresta-ffi
 
-This repository contains the code to generate ffi binding for [Floresta](https://github.com/Davidson-Souza/floresta). The code is generated using [uniffi](https://github.com/mozilla/uniffi-rs) and are curently tested on linux and MacOS, using Python 3. Uniffi supports other languages, but the code generation for those languages are not tested yet.
+This repository contains the code to generate ffi binding for [Floresta](https://github.com/getfloresta/Floresta). This fork builds the node from [Floresta-mandacaru](https://github.com/jvsena42/Floresta-mandacaru) and publishes the Android library that [Mandacaru](https://github.com/jvsena42/mandacaru) uses. The code is generated using [uniffi](https://github.com/mozilla/uniffi-rs) and are curently tested on linux and MacOS, using Python 3. Uniffi supports other languages, but the code generation for those languages are not tested yet.
 
 ## Android build (Mandacaru)
 
@@ -45,6 +45,46 @@ The library doesn't depend on JNA: apps add it themselves as the AAR, which carr
 implementation("net.java.dev.jna:jna:5.19.1") { artifact { type = "aar" } }
 ```
 
+### Using the library
+
+Releases are published to a Maven repository on GitHub Pages. In `settings.gradle.kts`:
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        // Only this group comes from here, and nothing else may serve it.
+        exclusiveContent {
+            forRepository { maven("https://jvsena42.github.io/floresta-mandacaru-ffi/maven/") }
+            filter { includeGroup("io.github.jvsena42") }
+        }
+    }
+}
+```
+
+and in the app module:
+
+```kotlin
+implementation("io.github.jvsena42:floresta-mandacaru-ffi:0.1.0") { isTransitive = false }
+implementation("net.java.dev.jna:jna:5.19.1") { artifact { type = "aar" } }
+
+android {
+    // Keep the .so files as released, so their hashes in the APK match SHA256SUMS.
+    packaging { jniLibs.keepDebugSymbols += "**/libflorestad_ffi.so" }
+}
+```
+
+To pin the library by hash, add its `.aar`, `.module` and `.pom` to Gradle dependency verification (`gradle/verification-metadata.xml`), and check the `.so` files inside against the release's `SHA256SUMS`. [Mandacaru](https://github.com/jvsena42/mandacaru) does both; its CONTRIBUTING.md has the steps.
+
+To verify a downloaded file comes from this repository's release workflow, run for that tag:
+
+```bash
+gh attestation verify <file> -R jvsena42/floresta-mandacaru-ffi \
+  --signer-workflow jvsena42/floresta-mandacaru-ffi/.github/workflows/release.yml \
+  --source-ref refs/tags/<tag> --deny-self-hosted-runners
+```
+
 ### Releases
 
 Push a `vX.Y.Z` tag on `master`, or `vX.Y.Z-rc.N` for a release candidate (published as a GitHub pre-release; in the Maven repository it is listed but never the `<release>` version). The Release workflow builds `dist/` and the AAR in the pinned image and publishes a GitHub Release with:
@@ -53,11 +93,18 @@ Push a `vX.Y.Z` tag on `master`, or `vX.Y.Z-rc.N` for a release candidate (publi
 - `SHA256SUMS` (the hashes of `dist/`) and `build-info.json`
 - `-symbols.zip`: line tables, as `<abi>/libflorestad_ffi.so`, for `ndk-stack -sym <abi dir>`; never shipped in the AAR
 - `-maven.zip`: the Maven layout of this version
-- build provenance attestations (`gh attestation verify <file> -R jvsena42/floresta-mandacaru-ffi`)
+- build provenance attestations for the `.so` files, AAR, `-maven.zip`, `-symbols.zip` and `SHA256SUMS` (see "Using the library" to verify them)
 
 After a successful release, the Pages workflow rebuilds the Maven repository at `https://jvsena42.github.io/floresta-mandacaru-ffi/maven/` from every release's `-maven.zip`. It only accepts a zip that carries a provenance attestation from `release.yml` and holds nothing but its own version's directory. Each version keeps the exact bytes of its release.
 
 To check a release, run the Reproduce workflow with its tag. It rebuilds the tag and fails unless both libraries match the attested `.so` assets and the copies inside the AAR byte for byte.
+
+To cut a release:
+
+1. Merge the change (for a new node version, bump the `floresta-node` `rev` in `Cargo.toml`) and wait for CI on `master`.
+2. Tag a candidate, `git tag -a vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1`, and wait for the Release and Pages workflows.
+3. Check it: verify the assets' attestations, run Reproduce with the tag, and try it in the app.
+4. Tag `vX.Y.Z` on the same commit. Its libraries are the same bytes as the candidate's.
 
 Releases are immutable: the Release workflow refuses a tag that already has a release. If a run fails after GitHub created the draft release, delete that draft (`gh release delete <tag>`) before re-running; with immutable releases on, a published release and its tag can never be reused, so a broken release is fixed by tagging the next version.
 
