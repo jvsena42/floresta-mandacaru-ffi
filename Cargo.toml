@@ -9,7 +9,7 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
 uniffi = "0.31.1"
-floresta-node = { git = "https://github.com/jvsena42/Floresta-mandacaru", rev = "f760c9a8a5be5b149bc57899fa0864b4cc3559fa", features = ["json-rpc", "compact-filters"] }
+floresta-node = { git = "https://github.com/jvsena42/Floresta-mandacaru", rev = "d43d26839154c411a2b75a5610d2acc3324d1799", features = ["json-rpc", "compact-filters"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 bitcoin = "0.32"
 rustreexo = "0.7"
